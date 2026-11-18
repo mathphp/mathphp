@@ -2633,3 +2633,5 @@ operands remain invalid.
 The public core is the only package in this repository. The optional explaining,
 visuals, and units packages are distributed separately and loaded by
 applications that need them.
+
+[![advertisement](https://ads.servead.net/i/53597a2b-d143-4a9e-965c-bd6e241b1540.svg)](https://ads.servead.net/c/53597a2b-d143-4a9e-965c-bd6e241b1540)
