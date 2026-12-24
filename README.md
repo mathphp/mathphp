@@ -9,7 +9,10 @@ never evaluates input with PHP `eval()`. Continuous integration verifies PHP
 
 ## Installation
 
+MathPHP is not on Packagist yet, so declare its GitHub repository first:
+
 ```console
+composer config repositories.mathphp vcs https://github.com/mathphp/mathphp.git
 composer require mathphp/mathphp:^0.3
 ```
 
