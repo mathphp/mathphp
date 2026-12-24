@@ -3,6 +3,16 @@
 All notable changes will be documented in this file. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Evaluate each expression node once. Nested numerically stabilized forms no
+  longer double the evaluation cost at every nesting level.
+- `Math::evaluateWithObserver()` now returns exactly what `Math::evaluate()`
+  returns for expressions that use stabilized or scaled arithmetic. Observers
+  receive the same values, still in post-order.
+
 ## [0.3.7] - 2026-09-07
 
 ### Added
