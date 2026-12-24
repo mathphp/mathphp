@@ -166,4 +166,40 @@ final class EvaluationObserverTest extends TestCase
             }
         };
     }
+
+    /** ERR-005: resolution and arity are checked before any argument runs. */
+    #[DataProvider('rejectedCalls')]
+    public function testArgumentsOfARejectedCallAreNeitherRunNorReported(string $expression, string $code): void
+    {
+        $calls = 0;
+        $functions = FunctionRegistry::defaults()->with(new FunctionDefinition(
+            'probe',
+            1,
+            1,
+            static function (array $arguments) use (&$calls): int|float {
+                ++$calls;
+
+                return $arguments[0];
+            },
+        ));
+        $observer = $this->recordingObserver();
+
+        try {
+            Math::evaluateWithObserver($expression, [], $observer, new EvaluationOptions(functions: $functions));
+            self::fail('The call must be rejected.');
+        } catch (EvaluationException $error) {
+            self::assertSame($code, $error->errorCode());
+        }
+
+        self::assertSame(0, $calls);
+        self::assertSame([], $observer->results);
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function rejectedCalls(): iterable
+    {
+        yield 'unknown function' => ['nope(probe(1))', 'eval.unknown_function'];
+        yield 'wrong arity' => ['sin(probe(1), 2)', 'eval.arity'];
+        yield 'nested in a rejected call' => ['sin(cos(probe(1)), 2)', 'eval.arity'];
+    }
 }

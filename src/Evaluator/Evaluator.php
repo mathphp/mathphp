@@ -26,7 +26,7 @@ final readonly class Evaluator
     private NumericOperations $numbers;
 
     /**
-     * Results by node for this evaluator's fixed environment. Stabilized forms
+     * Results by node for the current evaluate() call. Stabilized forms
      * inspect operands before deciding how to combine them; without this, each
      * nesting level would evaluate its operands again and cost would double.
      *
@@ -51,11 +51,24 @@ final readonly class Evaluator
 
     public function evaluate(Node $node): int|float
     {
+        $this->forgetResults();
+
         if ($this->observer !== null) {
             $this->notify($this->observer, $node, 0);
         }
 
         return $this->evaluateNode($node);
+    }
+
+    private function forgetResults(): void
+    {
+        $nodes = [];
+        foreach ($this->results as $node => $result) {
+            $nodes[] = $node;
+        }
+        foreach ($nodes as $node) {
+            unset($this->results[$node]);
+        }
     }
 
     /**
@@ -64,6 +77,15 @@ final readonly class Evaluator
      */
     private function notify(EvaluationObserver $observer, Node $node, int $depth): bool
     {
+        // Resolution and arity are checked before any argument is evaluated.
+        if (
+            $node instanceof FunctionCallNode
+            && !$this->hasResult($node)
+            && !isset($this->results[$node->arguments[0] ?? $node])
+        ) {
+            return false;
+        }
+
         foreach ($this->operands($node) as $operand) {
             if (
                 !$this->notify($observer, $operand, $depth + 1)
@@ -1012,8 +1034,7 @@ final readonly class Evaluator
                 && \count($node->arguments) === 1
                 && !$this->containsFunctionCall($node->arguments[0])
             ) {
-                $exponent = (new self($this->environment, $this->limits))
-                    ->evaluate($node->arguments[0]);
+                $exponent = $this->evaluateNode($node->arguments[0]);
 
                 return [1, (float) $exponent, false];
             }
@@ -1127,8 +1148,7 @@ final readonly class Evaluator
                     return null;
                 }
 
-                $degree = (float) (new self($this->environment, $this->limits))
-                    ->evaluate($node->arguments[1]);
+                $degree = (float) $this->evaluateNode($node->arguments[1]);
                 $nearestDegree = \round($degree);
                 $degreeTolerance = \min(
                     1.0E-9,
@@ -1212,7 +1232,7 @@ final readonly class Evaluator
             if ($base === null) {
                 return null;
             }
-            $exponent = (new self($this->environment, $this->limits))->evaluate($node->right);
+            $exponent = $this->evaluateNode($node->right);
             if (\abs((float) $exponent) > $this->limits->maxExponentMagnitude) {
                 return null;
             }

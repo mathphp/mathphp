@@ -4,10 +4,15 @@ declare(strict_types=1);
 
 namespace MathPHP\Tests\Evaluation;
 
+use MathPHP\Ast\FunctionCallNode;
 use MathPHP\Configuration\EvaluationOptions;
+use MathPHP\Configuration\ResourceLimits;
+use MathPHP\Evaluator\Environment;
+use MathPHP\Evaluator\Evaluator;
 use MathPHP\Function\FunctionDefinition;
 use MathPHP\Function\FunctionRegistry;
 use MathPHP\Math;
+use MathPHP\Source\SourceSpan;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -64,5 +69,37 @@ final class EvaluationCostTest extends TestCase
         }
 
         self::assertSame(0.25, Math::evaluate($expression, ['x' => 1.5, 'y' => 0.25]));
+    }
+
+    /** This path handles no function calls, so its work cannot be counted. */
+    public function testNestedScaledExponentsStayWithinLinearWork(): void
+    {
+        $expression = '(1e-200*1e-200)';
+        for ($level = 0; $level < 28; ++$level) {
+            $expression = '((1e-200*1e-200)^' . $expression . ')';
+        }
+
+        $start = \hrtime(true);
+        Math::evaluate($expression);
+
+        // Doubling per level takes several seconds; linear work takes milliseconds.
+        self::assertLessThan(1.0, (\hrtime(true) - $start) / 1.0E9);
+    }
+
+    public function testReusedEvaluatorDoesNotKeepEarlierResults(): void
+    {
+        $ticks = 0;
+        $functions = FunctionRegistry::defaults()->with(new FunctionDefinition(
+            'tick',
+            0,
+            0,
+            static function (array $arguments) use (&$ticks): int {
+                return ++$ticks;
+            },
+        ));
+        $evaluator = new Evaluator(new Environment([], $functions), new ResourceLimits());
+        $node = new FunctionCallNode('tick', [], new SourceSpan(0, 4), new SourceSpan(0, 6));
+
+        self::assertSame([1, 2], [$evaluator->evaluate($node), $evaluator->evaluate($node)]);
     }
 }
