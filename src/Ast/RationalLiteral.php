@@ -19,6 +19,13 @@ final class RationalLiteral
     private const MAX_EXACT_INTEGER_FUNCTION_WORK = 65_536;
 
     /**
+     * Exact values of immutable call nodes, released together with the nodes.
+     *
+     * @var \WeakMap<FunctionCallNode, array{array{string, string}|null}>|null
+     */
+    private static ?\WeakMap $functionValues = null;
+
+    /**
      * Extracts exact integer, finite-decimal, and integer-ratio literals.
      *
      * @return array{int, int}|null Reduced numerator and positive denominator.
@@ -317,165 +324,7 @@ final class RationalLiteral
             return [$factorial, '1'];
         }
         if ($node instanceof FunctionCallNode) {
-            $exactHypotenuseValue = self::exactHypotenuseValue($node);
-            if ($exactHypotenuseValue !== null) {
-                return $exactHypotenuseValue;
-            }
-            $exactRationalExtremumValue = self::exactRationalExtremumValue($node);
-            if ($exactRationalExtremumValue !== null) {
-                return $exactRationalExtremumValue;
-            }
-            $exactIntegerFunctionValue = self::exactIntegerFunctionValue($node);
-            if ($exactIntegerFunctionValue !== null) {
-                return $exactIntegerFunctionValue;
-            }
-            $exactInverseCompositionValue = self::exactInverseCompositionValue($node);
-            if ($exactInverseCompositionValue !== null) {
-                return $exactInverseCompositionValue;
-            }
-            $exactRegularizedFunctionValue = self::exactRegularizedFunctionValue($node);
-            if ($exactRegularizedFunctionValue !== null) {
-                return $exactRegularizedFunctionValue;
-            }
-            $exactSpecialFunctionValue = self::exactSpecialFunctionValue($node);
-            if ($exactSpecialFunctionValue !== null) {
-                return $exactSpecialFunctionValue;
-            }
-            if (
-                $node->name === 'lambertw'
-                && \in_array(\count($node->arguments), [1, 2], true)
-                && self::fromNodeAsStrings($node->arguments[0]) === ['0', '1']
-                && (\count($node->arguments) === 1
-                    || self::fromNodeAsStrings($node->arguments[1]) === ['0', '1'])
-            ) {
-                return ['0', '1'];
-            }
-            $exactPowerLogarithmValue = self::exactPowerLogarithmValue($node);
-            if ($exactPowerLogarithmValue !== null) {
-                return $exactPowerLogarithmValue;
-            }
-            $exactLogarithmCompositionValue = self::exactLogarithmCompositionValue($node);
-            if ($exactLogarithmCompositionValue !== null) {
-                return $exactLogarithmCompositionValue;
-            }
-            if (
-                \in_array($node->name, ['sin', 'cos', 'tan', 'cot', 'sec', 'csc'], true)
-                && \count($node->arguments) === 1
-            ) {
-                $exactTrigonometricValue = self::exactRationalTrigonometricValue($node);
-                if ($exactTrigonometricValue !== null) {
-                    return $exactTrigonometricValue;
-                }
-            }
-            if ($node->name === 'sinc' && \count($node->arguments) === 1) {
-                $phase = self::piMultiple(self::unwrapGroupingNode($node->arguments[0]));
-                if ($phase !== null && $phase[1] === 1 && $phase[0] !== 0) {
-                    return ['0', '1'];
-                }
-            }
-            if (\in_array($node->name, ['sqrt', 'cbrt'], true) && \count($node->arguments) === 1) {
-                $argument = self::fromNodeAsStrings($node->arguments[0]);
-                $degree = $node->name === 'sqrt' ? 2 : 3;
-
-                return $argument === null ? null : self::exactRootAsStrings($argument, $degree);
-            }
-            if (\count($node->arguments) === 1) {
-                $argument = self::fromNodeAsStrings($node->arguments[0]);
-                if ($argument === null) {
-                    return null;
-                }
-                if ($node->name === 'abs') {
-                    return [
-                        $argument[0][0] === '-' ? self::negateString($argument[0]) : $argument[0],
-                        $argument[1],
-                    ];
-                }
-                if ($node->name === 'sign') {
-                    return [$argument[0] === '0' ? '0' : ($argument[0][0] === '-' ? '-1' : '1'), '1'];
-                }
-                if (\in_array($node->name, ['floor', 'ceil'], true)) {
-                    $integer = self::roundedIntegerAsString($argument, $node->name);
-
-                    return $integer === null ? null : [$integer, '1'];
-                }
-                if (\in_array($node->name, ['round', 'trunc'], true)) {
-                    $integer = self::roundedIntegerAsString($argument, $node->name);
-
-                    return $integer === null ? null : [$integer, '1'];
-                }
-                if (
-                    $argument === ['0', '1']
-                    && \in_array(
-                        $node->name,
-                        [
-                            'sin', 'tan', 'sinh', 'tanh', 'expm1', 'asin', 'arcsin',
-                            'atan', 'arctan', 'asinh', 'arcsinh', 'atanh', 'arctanh',
-                            'erf', 'erfi', 'dawson', 'erfinv',
-                        ],
-                        true,
-                    )
-                ) {
-                    return ['0', '1'];
-                }
-                if (
-                    $argument === ['0', '1']
-                    && \in_array(
-                        $node->name,
-                        ['cos', 'cosh', 'exp', 'erfc', 'erfcx', 'sinc', 'sincpi', 'sech'],
-                        true,
-                    )
-                ) {
-                    return ['1', '1'];
-                }
-                if (
-                    $argument === ['1', '1']
-                    && \in_array($node->name, ['acosh', 'arccosh', 'asech', 'erfcinv'], true)
-                ) {
-                    return ['0', '1'];
-                }
-                if (
-                    $node->name === 'sincpi'
-                    && $argument[1] === '1'
-                    && $argument[0] !== '0'
-                ) {
-                    return ['0', '1'];
-                }
-                if (
-                    $argument === ['1', '1']
-                    && \in_array($node->name, ['ln', 'log10', 'log2'], true)
-                ) {
-                    return ['0', '1'];
-                }
-            }
-            if ($node->name === 'root' && \count($node->arguments) === 2) {
-                $argument = self::fromNodeAsStrings($node->arguments[0]);
-                $degree = self::fromNodeAsStrings($node->arguments[1]);
-                if ($argument === null || $degree === null || $degree[1] !== '1') {
-                    return null;
-                }
-                $integerDegree = \filter_var($degree[0], FILTER_VALIDATE_INT);
-                if (
-                    !\is_int($integerDegree)
-                    || $integerDegree === 0
-                    || \abs($integerDegree) > self::MAX_EXACT_ROOT_DEGREE
-                ) {
-                    return null;
-                }
-                $root = self::exactRootAsStrings($argument, \abs($integerDegree));
-                if ($root === null || $integerDegree > 0) {
-                    return $root;
-                }
-                if ($root[0] === '0') {
-                    return null;
-                }
-
-                return [
-                    $root[0][0] === '-' ? self::negateString($root[1]) : $root[1],
-                    $root[0][0] === '-' ? \substr($root[0], 1) : $root[0],
-                ];
-            }
-
-            return null;
+            return self::functionValueAsStrings($node);
         }
         if (!$node instanceof BinaryOperationNode) {
             return null;
@@ -674,6 +523,186 @@ final class RationalLiteral
         }
 
         return self::normalizeStringFraction($numerator, $denominator);
+    }
+
+    /**
+     * Remembers the value of each call, because several rules read the same
+     * argument and nested calls would otherwise multiply the work per level.
+     *
+     * @return array{string, string}|null
+     */
+    private static function functionValueAsStrings(FunctionCallNode $node): ?array
+    {
+        self::$functionValues ??= new \WeakMap();
+        if (!self::$functionValues->offsetExists($node)) {
+            self::$functionValues[$node] = [self::exactFunctionValue($node)];
+        }
+
+        return self::$functionValues[$node][0];
+    }
+
+    /** @return array{string, string}|null */
+    private static function exactFunctionValue(FunctionCallNode $node): ?array
+    {
+        $exactHypotenuseValue = self::exactHypotenuseValue($node);
+        if ($exactHypotenuseValue !== null) {
+            return $exactHypotenuseValue;
+        }
+        $exactRationalExtremumValue = self::exactRationalExtremumValue($node);
+        if ($exactRationalExtremumValue !== null) {
+            return $exactRationalExtremumValue;
+        }
+        $exactIntegerFunctionValue = self::exactIntegerFunctionValue($node);
+        if ($exactIntegerFunctionValue !== null) {
+            return $exactIntegerFunctionValue;
+        }
+        $exactInverseCompositionValue = self::exactInverseCompositionValue($node);
+        if ($exactInverseCompositionValue !== null) {
+            return $exactInverseCompositionValue;
+        }
+        $exactRegularizedFunctionValue = self::exactRegularizedFunctionValue($node);
+        if ($exactRegularizedFunctionValue !== null) {
+            return $exactRegularizedFunctionValue;
+        }
+        $exactSpecialFunctionValue = self::exactSpecialFunctionValue($node);
+        if ($exactSpecialFunctionValue !== null) {
+            return $exactSpecialFunctionValue;
+        }
+        if (
+            $node->name === 'lambertw'
+            && \in_array(\count($node->arguments), [1, 2], true)
+            && self::fromNodeAsStrings($node->arguments[0]) === ['0', '1']
+            && (\count($node->arguments) === 1
+                || self::fromNodeAsStrings($node->arguments[1]) === ['0', '1'])
+        ) {
+            return ['0', '1'];
+        }
+        $exactPowerLogarithmValue = self::exactPowerLogarithmValue($node);
+        if ($exactPowerLogarithmValue !== null) {
+            return $exactPowerLogarithmValue;
+        }
+        $exactLogarithmCompositionValue = self::exactLogarithmCompositionValue($node);
+        if ($exactLogarithmCompositionValue !== null) {
+            return $exactLogarithmCompositionValue;
+        }
+        if (
+            \in_array($node->name, ['sin', 'cos', 'tan', 'cot', 'sec', 'csc'], true)
+            && \count($node->arguments) === 1
+        ) {
+            $exactTrigonometricValue = self::exactRationalTrigonometricValue($node);
+            if ($exactTrigonometricValue !== null) {
+                return $exactTrigonometricValue;
+            }
+        }
+        if ($node->name === 'sinc' && \count($node->arguments) === 1) {
+            $phase = self::piMultiple(self::unwrapGroupingNode($node->arguments[0]));
+            if ($phase !== null && $phase[1] === 1 && $phase[0] !== 0) {
+                return ['0', '1'];
+            }
+        }
+        if (\in_array($node->name, ['sqrt', 'cbrt'], true) && \count($node->arguments) === 1) {
+            $argument = self::fromNodeAsStrings($node->arguments[0]);
+            $degree = $node->name === 'sqrt' ? 2 : 3;
+
+            return $argument === null ? null : self::exactRootAsStrings($argument, $degree);
+        }
+        if (\count($node->arguments) === 1) {
+            $argument = self::fromNodeAsStrings($node->arguments[0]);
+            if ($argument === null) {
+                return null;
+            }
+            if ($node->name === 'abs') {
+                return [
+                    $argument[0][0] === '-' ? self::negateString($argument[0]) : $argument[0],
+                    $argument[1],
+                ];
+            }
+            if ($node->name === 'sign') {
+                return [$argument[0] === '0' ? '0' : ($argument[0][0] === '-' ? '-1' : '1'), '1'];
+            }
+            if (\in_array($node->name, ['floor', 'ceil'], true)) {
+                $integer = self::roundedIntegerAsString($argument, $node->name);
+
+                return $integer === null ? null : [$integer, '1'];
+            }
+            if (\in_array($node->name, ['round', 'trunc'], true)) {
+                $integer = self::roundedIntegerAsString($argument, $node->name);
+
+                return $integer === null ? null : [$integer, '1'];
+            }
+            if (
+                $argument === ['0', '1']
+                && \in_array(
+                    $node->name,
+                    [
+                        'sin', 'tan', 'sinh', 'tanh', 'expm1', 'asin', 'arcsin',
+                        'atan', 'arctan', 'asinh', 'arcsinh', 'atanh', 'arctanh',
+                        'erf', 'erfi', 'dawson', 'erfinv',
+                    ],
+                    true,
+                )
+            ) {
+                return ['0', '1'];
+            }
+            if (
+                $argument === ['0', '1']
+                && \in_array(
+                    $node->name,
+                    ['cos', 'cosh', 'exp', 'erfc', 'erfcx', 'sinc', 'sincpi', 'sech'],
+                    true,
+                )
+            ) {
+                return ['1', '1'];
+            }
+            if (
+                $argument === ['1', '1']
+                && \in_array($node->name, ['acosh', 'arccosh', 'asech', 'erfcinv'], true)
+            ) {
+                return ['0', '1'];
+            }
+            if (
+                $node->name === 'sincpi'
+                && $argument[1] === '1'
+                && $argument[0] !== '0'
+            ) {
+                return ['0', '1'];
+            }
+            if (
+                $argument === ['1', '1']
+                && \in_array($node->name, ['ln', 'log10', 'log2'], true)
+            ) {
+                return ['0', '1'];
+            }
+        }
+        if ($node->name === 'root' && \count($node->arguments) === 2) {
+            $argument = self::fromNodeAsStrings($node->arguments[0]);
+            $degree = self::fromNodeAsStrings($node->arguments[1]);
+            if ($argument === null || $degree === null || $degree[1] !== '1') {
+                return null;
+            }
+            $integerDegree = \filter_var($degree[0], FILTER_VALIDATE_INT);
+            if (
+                !\is_int($integerDegree)
+                || $integerDegree === 0
+                || \abs($integerDegree) > self::MAX_EXACT_ROOT_DEGREE
+            ) {
+                return null;
+            }
+            $root = self::exactRootAsStrings($argument, \abs($integerDegree));
+            if ($root === null || $integerDegree > 0) {
+                return $root;
+            }
+            if ($root[0] === '0') {
+                return null;
+            }
+
+            return [
+                $root[0][0] === '-' ? self::negateString($root[1]) : $root[1],
+                $root[0][0] === '-' ? \substr($root[0], 1) : $root[0],
+            ];
+        }
+
+        return null;
     }
 
     /** @return array{bool, bool}|null Reduced numerator-odd and denominator-odd flags. */
@@ -980,8 +1009,12 @@ final class RationalLiteral
             7, 11 => ['-1', '2'],
             default => null,
         };
-        if (!$reciprocal || $value === null || $value[0] === '0') {
+        if (!$reciprocal || $value === null) {
             return $value;
+        }
+        if ($value[0] === '0') {
+            // Secant and cosecant have a pole here, not a value.
+            return null;
         }
 
         return self::normalizeStringFraction($value[1], $value[0]);

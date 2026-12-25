@@ -86,6 +86,32 @@ final class EvaluationCostTest extends TestCase
         self::assertLessThan(1.0, (\hrtime(true) - $start) / 1.0E9);
     }
 
+    /** Exact values are read without calling functions, so their work cannot be counted. */
+    #[DataProvider('exactlyReadCalls')]
+    public function testNestedCallsInExponentsStayWithinLinearWork(string $shape): void
+    {
+        $expression = '0.7';
+        for ($level = 0; $level < 20; ++$level) {
+            $expression = \str_replace('#', $expression, $shape);
+        }
+
+        $start = \hrtime(true);
+        Math::evaluate('2^(' . $expression . ')');
+
+        // Repeated reads take from 8 seconds to years; linear work takes milliseconds.
+        self::assertLessThan(1.0, (\hrtime(true) - $start) / 1.0E9);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function exactlyReadCalls(): iterable
+    {
+        yield 'special function' => ['gamma(#)'];
+        yield 'logarithm' => ['ln(2+#)'];
+        yield 'incomplete gamma of a logarithm' => ['gammainc(1,ln(#+2))'];
+        yield 'multiple of pi' => ['sin(pi*#)'];
+        yield 'quotient in a call' => ['(1+gamma(#/3)-1)'];
+    }
+
     public function testReusedEvaluatorDoesNotKeepEarlierResults(): void
     {
         $ticks = 0;
