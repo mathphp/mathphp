@@ -3,6 +3,20 @@
 All notable changes will be documented in this file. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Evaluate each expression node once. Nested numerically stabilized forms no
+  longer double the evaluation cost at every nesting level.
+- Read the exact value of each call once. Nested calls in an exponent, such as
+  `2^ln(2+ln(2+...))`, doubled the work or more at every level.
+- `RationalLiteral` no longer reports zero for the poles of `sec` and `csc`.
+  `Math::evaluate()` already rejected them.
+- `Math::evaluateWithObserver()` now returns exactly what `Math::evaluate()`
+  returns for expressions that use stabilized or scaled arithmetic. Observers
+  receive the same values, still in post-order.
+
 ## [0.3.7] - 2026-09-07
 
 ### Added

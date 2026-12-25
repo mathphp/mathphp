@@ -25,6 +25,15 @@ final readonly class Evaluator
 {
     private NumericOperations $numbers;
 
+    /**
+     * Results by node for the current evaluate() call. Stabilized forms
+     * inspect operands before deciding how to combine them; without this, each
+     * nesting level would evaluate its operands again and cost would double.
+     *
+     * @var \WeakMap<Node, int|float|EvaluationException>
+     */
+    private \WeakMap $results;
+
     public function __construct(
         private Environment $environment,
         private ResourceLimits $limits,
@@ -37,14 +46,108 @@ final readonly class Evaluator
             $factorialRoundingUlps,
             $moduloRoundingUlps,
         );
+        $this->results = new \WeakMap();
     }
 
     public function evaluate(Node $node): int|float
     {
-        return $this->evaluateNode($node, 0);
+        $this->forgetResults();
+
+        if ($this->observer !== null) {
+            $this->notify($this->observer, $node, 0);
+        }
+
+        return $this->evaluateNode($node);
     }
 
-    private function evaluateNode(Node $node, int $depth): int|float
+    private function forgetResults(): void
+    {
+        $nodes = [];
+        foreach ($this->results as $node => $result) {
+            $nodes[] = $node;
+        }
+        foreach ($nodes as $node) {
+            unset($this->results[$node]);
+        }
+    }
+
+    /**
+     * Report completed nodes in post-order, using the results evaluate() uses.
+     * Returns false once a failure is not recovered by the surrounding node.
+     */
+    private function notify(EvaluationObserver $observer, Node $node, int $depth): bool
+    {
+        // Resolution and arity are checked before any argument is evaluated.
+        if (
+            $node instanceof FunctionCallNode
+            && !$this->hasResult($node)
+            && !isset($this->results[$node->arguments[0] ?? $node])
+        ) {
+            return false;
+        }
+
+        foreach ($this->operands($node) as $operand) {
+            if (
+                !$this->notify($observer, $operand, $depth + 1)
+                && !$this->hasResult($node)
+            ) {
+                return false;
+            }
+        }
+
+        if (!$this->hasResult($node)) {
+            return false;
+        }
+
+        $observer->evaluated($node, $this->evaluateNode($node), $depth);
+
+        return true;
+    }
+
+    private function hasResult(Node $node): bool
+    {
+        try {
+            $this->evaluateNode($node);
+
+            return true;
+        } catch (EvaluationException) {
+            return false;
+        }
+    }
+
+    /** @return list<Node> */
+    private function operands(Node $node): array
+    {
+        return match (true) {
+            $node instanceof GroupingNode => [$node->expression],
+            $node instanceof UnaryOperationNode,
+            $node instanceof FactorialNode => [$node->operand],
+            $node instanceof BinaryOperationNode => [$node->left, $node->right],
+            $node instanceof FunctionCallNode => $node->arguments,
+            default => [],
+        };
+    }
+
+    private function evaluateNode(Node $node): int|float
+    {
+        $known = $this->results[$node] ?? null;
+        if ($known instanceof EvaluationException) {
+            throw $known;
+        }
+        if ($known !== null) {
+            return $known;
+        }
+
+        try {
+            return $this->results[$node] = $this->computeNode($node);
+        } catch (EvaluationException $exception) {
+            $this->results[$node] = $exception;
+
+            throw $exception;
+        }
+    }
+
+    private function computeNode(Node $node): int|float
     {
         $result = match (true) {
             $node instanceof NumberNode => $node->hasFiniteApproximation
@@ -62,42 +165,25 @@ final readonly class Evaluator
                 $this->environment->variable($node->name, $node->span),
                 $node->span,
             ),
-            $node instanceof GroupingNode => $this->evaluateNode(
-                $node->expression,
-                $depth + 1,
-            ),
-            $node instanceof UnaryOperationNode => $this->evaluateUnary(
-                $node,
-                $depth,
-            ),
-            $node instanceof BinaryOperationNode => $this->evaluateBinary(
-                $node,
-                $depth,
-            ),
+            $node instanceof GroupingNode => $this->evaluateNode($node->expression),
+            $node instanceof UnaryOperationNode => $this->evaluateUnary($node),
+            $node instanceof BinaryOperationNode => $this->evaluateBinary($node),
             $node instanceof FactorialNode => $this->numbers->factorial(
-                $this->evaluateNode($node->operand, $depth + 1),
+                $this->evaluateNode($node->operand),
                 $node->operatorSpan,
             ),
-            $node instanceof FunctionCallNode => $this->evaluateFunction(
-                $node,
-                $depth,
-            ),
+            $node instanceof FunctionCallNode => $this->evaluateFunction($node),
             default => throw new \LogicException(
                 \sprintf('Unsupported AST node %s.', $node::class),
             ),
         };
 
-        $result = $this->numbers->ensureFinite($result, $node->span());
-        $this->observer?->evaluated($node, $result, $depth);
-
-        return $result;
+        return $this->numbers->ensureFinite($result, $node->span());
     }
 
-    private function evaluateUnary(
-        UnaryOperationNode $node,
-        int $depth,
-    ): int|float {
-        $operand = $this->evaluateNode($node->operand, $depth + 1);
+    private function evaluateUnary(UnaryOperationNode $node): int|float
+    {
+        $operand = $this->evaluateNode($node->operand);
 
         return match ($node->operator) {
             UnaryOperator::Plus => $this->numbers->positive(
@@ -111,40 +197,28 @@ final readonly class Evaluator
         };
     }
 
-    private function evaluateBinary(
-        BinaryOperationNode $node,
-        int $depth,
-    ): int|float {
-        if (
-            $this->observer === null
-            && ($additiveCancellation = $this->additiveCancellationValue($node, $depth)) !== null
-        ) {
+    private function evaluateBinary(BinaryOperationNode $node): int|float
+    {
+        if (($additiveCancellation = $this->additiveCancellationValue($node)) !== null) {
             return $this->numbers->ensureFinite($additiveCancellation, $node->operatorSpan);
         }
 
-        if (
-            $this->observer === null
-            && ($nestedDifference = $this->nestedDifferenceValue($node, $depth)) !== null
-        ) {
+        if (($nestedDifference = $this->nestedDifferenceValue($node)) !== null) {
             return $this->numbers->ensureFinite($nestedDifference, $node->operatorSpan);
         }
 
         if (
-            $this->observer === null
-            && $node->operator === BinaryOperator::Subtract
-            && ($stableDifference = $this->stableSubtractionValue($node, $depth)) !== null
+            $node->operator === BinaryOperator::Subtract
+            && ($stableDifference = $this->stableSubtractionValue($node)) !== null
         ) {
             return $this->numbers->ensureFinite($stableDifference, $node->operatorSpan);
         }
 
         try {
-            $left = $this->evaluateNode($node->left, $depth + 1);
-            $right = $this->evaluateNode($node->right, $depth + 1);
+            $left = $this->evaluateNode($node->left);
+            $right = $this->evaluateNode($node->right);
         } catch (EvaluationException $exception) {
-            if (
-                $this->observer === null
-                && $exception->errorCode() === 'eval.non_finite'
-            ) {
+            if ($exception->errorCode() === 'eval.non_finite') {
                 $scaledValue = $this->scaledBinaryValue($node);
                 if ($scaledValue !== null) {
                     return $scaledValue;
@@ -214,11 +288,11 @@ final readonly class Evaluator
         };
     }
 
-    private function stableSubtractionValue(BinaryOperationNode $node, int $depth): ?float
+    private function stableSubtractionValue(BinaryOperationNode $node): ?float
     {
         $left = $this->unwrapGrouping($node->left);
         $right = $this->unwrapGrouping($node->right);
-        $smallDifference = $this->stableSmallFunctionDifferenceValue($node, $depth);
+        $smallDifference = $this->stableSmallFunctionDifferenceValue($node);
         if ($smallDifference !== null) {
             return $smallDifference;
         }
@@ -234,7 +308,7 @@ final readonly class Evaluator
             }
             $argument = $functionNode->arguments[0];
             try {
-                $value = (float) $this->evaluateNode($argument, $depth + 1);
+                $value = (float) $this->evaluateNode($argument);
             } catch (EvaluationException) {
                 return null;
             }
@@ -250,15 +324,13 @@ final readonly class Evaluator
             }
         }
 
-        $erfDifference = $this->stableErfLinearDifference($left, $right, $depth);
+        $erfDifference = $this->stableErfLinearDifference($left, $right);
 
         return $erfDifference;
     }
 
-    private function additiveCancellationValue(
-        BinaryOperationNode $node,
-        int $depth,
-    ): int|float|null {
+    private function additiveCancellationValue(BinaryOperationNode $node): int|float|null
+    {
         if (
             $node->operator !== BinaryOperator::Subtract
             || $this->containsFunctionCall($node)
@@ -299,7 +371,7 @@ final readonly class Evaluator
         }
 
         try {
-            $this->evaluateAdditiveTree($node, $depth);
+            $this->evaluateAdditiveTree($node);
         } catch (EvaluationException $exception) {
             if ($exception->errorCode() !== 'eval.non_finite') {
                 throw $exception;
@@ -309,7 +381,7 @@ final readonly class Evaluator
         $result = null;
         foreach ($terms as $index => [$term, $sign]) {
             try {
-                $value = $this->evaluateNode($term, $depth + 1);
+                $value = $this->evaluateNode($term);
             } catch (EvaluationException $exception) {
                 if (isset($cancelled[$index]) && $exception->errorCode() === 'eval.non_finite') {
                     continue;
@@ -367,18 +439,18 @@ final readonly class Evaluator
         return false;
     }
 
-    private function evaluateAdditiveTree(Node $node, int $depth): int|float
+    private function evaluateAdditiveTree(Node $node): int|float
     {
         $node = $this->unwrapGrouping($node);
         if (
             !$node instanceof BinaryOperationNode
             || !\in_array($node->operator, [BinaryOperator::Add, BinaryOperator::Subtract], true)
         ) {
-            return $this->evaluateNode($node, $depth);
+            return $this->evaluateNode($node);
         }
 
-        $left = $this->evaluateAdditiveTree($node->left, $depth + 1);
-        $right = $this->evaluateAdditiveTree($node->right, $depth + 1);
+        $left = $this->evaluateAdditiveTree($node->left);
+        $right = $this->evaluateAdditiveTree($node->right);
 
         return $node->operator === BinaryOperator::Add
             ? $this->numbers->add($left, $right, $node->operatorSpan)
@@ -406,10 +478,8 @@ final readonly class Evaluator
         $terms[] = [$node, $sign];
     }
 
-    private function nestedDifferenceValue(
-        BinaryOperationNode $node,
-        int $depth,
-    ): int|float|null {
+    private function nestedDifferenceValue(BinaryOperationNode $node): int|float|null
+    {
         if ($node->operator !== BinaryOperator::Subtract) {
             return null;
         }
@@ -446,24 +516,22 @@ final readonly class Evaluator
         }
 
         try {
-            $this->evaluateNode($common, $depth + 1);
+            $this->evaluateNode($common);
         } catch (EvaluationException $exception) {
             if ($exception->errorCode() !== 'eval.non_finite') {
                 throw $exception;
             }
         }
 
-        $value = $this->evaluateNode($residual, $depth + 1);
+        $value = $this->evaluateNode($residual);
 
         return $orientation > 0
             ? $value
             : $this->numbers->negate($value, $node->operatorSpan);
     }
 
-    private function stableSmallFunctionDifferenceValue(
-        BinaryOperationNode $node,
-        int $depth,
-    ): ?float {
+    private function stableSmallFunctionDifferenceValue(BinaryOperationNode $node): ?float
+    {
         $left = $this->unwrapGrouping($node->left);
         $right = $this->unwrapGrouping($node->right);
         $call = null;
@@ -508,7 +576,7 @@ final readonly class Evaluator
         }
 
         try {
-            $value = (float) $this->evaluateNode($argument, $depth + 1);
+            $value = (float) $this->evaluateNode($argument);
         } catch (EvaluationException) {
             return null;
         }
@@ -525,7 +593,7 @@ final readonly class Evaluator
         return $orientation * (($value * $square) * $polynomial);
     }
 
-    private function stableErfLinearDifference(Node $left, Node $right, int $depth): ?float
+    private function stableErfLinearDifference(Node $left, Node $right): ?float
     {
         $orientation = 1.0;
         $call = $left;
@@ -549,12 +617,12 @@ final readonly class Evaluator
         }
 
         $argument = $call->arguments[0];
-        $coefficient = $this->linearCoefficientForArgument($linear, $argument, $depth);
+        $coefficient = $this->linearCoefficientForArgument($linear, $argument);
         if ($coefficient !== (2.0 / \sqrt(\M_PI))) {
             return null;
         }
         try {
-            $value = (float) $this->evaluateNode($argument, $depth + 1);
+            $value = (float) $this->evaluateNode($argument);
         } catch (EvaluationException) {
             return null;
         }
@@ -573,7 +641,7 @@ final readonly class Evaluator
         return $orientation * ((2.0 / \sqrt(\M_PI)) * $sum);
     }
 
-    private function linearCoefficientForArgument(Node $linear, Node $argument, int $depth): ?float
+    private function linearCoefficientForArgument(Node $linear, Node $argument): ?float
     {
         $linear = $this->unwrapGrouping($linear);
         if (!$linear instanceof BinaryOperationNode || $linear->operator !== BinaryOperator::Multiply) {
@@ -586,7 +654,7 @@ final readonly class Evaluator
                 continue;
             }
             try {
-                return (float) $this->evaluateNode($coefficientNode, $depth + 1);
+                return (float) $this->evaluateNode($coefficientNode);
             } catch (EvaluationException) {
                 return null;
             }
@@ -595,20 +663,17 @@ final readonly class Evaluator
         return null;
     }
 
-    private function evaluateFunction(
-        FunctionCallNode $node,
-        int $depth,
-    ): int|float {
+    private function evaluateFunction(FunctionCallNode $node): int|float
+    {
         if (
-            $this->observer === null
-            && $node->name === 'log'
+            $node->name === 'log'
             && $this->environment->functions->isBuiltIn('log')
             && \count($node->arguments) === 2
             && ($valueDelta = $this->unitPlusOffsetNode($node->arguments[0])) !== null
             && ($baseDelta = $this->unitPlusOffsetNode($node->arguments[1])) !== null
         ) {
-            $valueOffset = (float) $this->evaluateNode($valueDelta, $depth + 1);
-            $baseOffset = (float) $this->evaluateNode($baseDelta, $depth + 1);
+            $valueOffset = (float) $this->evaluateNode($valueDelta);
+            $baseOffset = (float) $this->evaluateNode($baseDelta);
             if ($valueOffset <= -1.0 || $baseOffset <= -1.0 || $baseOffset === 0.0) {
                 throw new EvaluationException(
                     'log() requires a positive value and a positive base other than one.',
@@ -624,13 +689,11 @@ final readonly class Evaluator
             );
         }
         if (
-            $this->observer === null
-            && $this->environment->functions->isBuiltIn($node->name)
+            $this->environment->functions->isBuiltIn($node->name)
             && \count($node->arguments) === 1
             && ($stableInverse = $this->stableInverseUnitOffset(
                 $node->name,
                 $node->arguments[0],
-                $depth,
             )) !== null
         ) {
             return $this->numbers->ensureFinite($stableInverse, $node->span);
@@ -638,7 +701,7 @@ final readonly class Evaluator
 
         if ($node->name === 'doublefactorial' && \count($node->arguments) === 1) {
             return $this->numbers->doubleFactorial(
-                $this->evaluateNode($node->arguments[0], $depth + 1),
+                $this->evaluateNode($node->arguments[0]),
                 $node->nameSpan,
             );
         }
@@ -649,7 +712,7 @@ final readonly class Evaluator
             if (\count($node->arguments) === 1 && $this->environment->hasVariable($node->name)) {
                 return $this->numbers->multiply(
                     $this->environment->variable($node->name, $node->nameSpan),
-                    $this->evaluateNode($node->arguments[0], $depth + 1),
+                    $this->evaluateNode($node->arguments[0]),
                     $node->span,
                 );
             }
@@ -683,7 +746,6 @@ final readonly class Evaluator
         if (
             $node->name === 'atan2'
             && $isBuiltIn
-            && $this->observer === null
             && \count($node->arguments) === 2
         ) {
             $stableAtan2Value = $this->scaledAtan2Value(
@@ -695,12 +757,11 @@ final readonly class Evaluator
         $arguments = [];
         try {
             foreach ($node->arguments as $argument) {
-                $arguments[] = $this->evaluateNode($argument, $depth + 1);
+                $arguments[] = $this->evaluateNode($argument);
             }
         } catch (EvaluationException $error) {
             if (
                 $stableAtan2Value !== null
-                && $this->observer === null
                 && \in_array(
                     $error->errorCode(),
                     ['eval.domain', 'eval.integer_overflow', 'eval.non_finite'],
@@ -782,7 +843,7 @@ final readonly class Evaluator
         }
     }
 
-    private function stableInverseUnitOffset(string $function, Node $argument, int $depth): ?float
+    private function stableInverseUnitOffset(string $function, Node $argument): ?float
     {
         while ($argument instanceof GroupingNode) {
             $argument = $argument->expression;
@@ -815,7 +876,7 @@ final readonly class Evaluator
         }
 
         try {
-            $offsetValue = (float) $this->evaluateNode($offset, $depth + 1);
+            $offsetValue = (float) $this->evaluateNode($offset);
         } catch (EvaluationException) {
             return null;
         }
@@ -973,8 +1034,7 @@ final readonly class Evaluator
                 && \count($node->arguments) === 1
                 && !$this->containsFunctionCall($node->arguments[0])
             ) {
-                $exponent = (new self($this->environment, $this->limits))
-                    ->evaluate($node->arguments[0]);
+                $exponent = $this->evaluateNode($node->arguments[0]);
 
                 return [1, (float) $exponent, false];
             }
@@ -1088,8 +1148,7 @@ final readonly class Evaluator
                     return null;
                 }
 
-                $degree = (float) (new self($this->environment, $this->limits))
-                    ->evaluate($node->arguments[1]);
+                $degree = (float) $this->evaluateNode($node->arguments[1]);
                 $nearestDegree = \round($degree);
                 $degreeTolerance = \min(
                     1.0E-9,
@@ -1173,7 +1232,7 @@ final readonly class Evaluator
             if ($base === null) {
                 return null;
             }
-            $exponent = (new self($this->environment, $this->limits))->evaluate($node->right);
+            $exponent = $this->evaluateNode($node->right);
             if (\abs((float) $exponent) > $this->limits->maxExponentMagnitude) {
                 return null;
             }
